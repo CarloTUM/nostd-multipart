@@ -12,7 +12,7 @@
 //!   `boundary_from_random_valid`.
 //! * `RUSTFLAGS="--cfg kani_full"` adds the two-call harness, the 8/10/12-byte
 //!   rungs, the 6/8-byte header and Content-Disposition rungs and the encoder
-//!   harness; these need more memory and up to hours (see README for what has
+//!   harness; these need more memory and up to hours (see TESTING.md for what has
 //!   been completed).
 
 use crate::{content_disposition, Event, Parser};

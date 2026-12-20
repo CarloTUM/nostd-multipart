@@ -16,31 +16,67 @@ much bigger than the RAM I had to hold it in
 this crate, a 256-byte parser and a 1 KiB buffer are enough to stream a
 file of any size straight into flash.
 
-## Highlights
+There is no heap, no `unsafe` and no dependency behind it. You hand it bytes
+as they arrive, and file contents come back as slices of your own buffer, so
+the only thing it copies is header lines. All memory is fixed at compile time
+through const generics. It builds for `thumbv7em-none-eabihf` and
+`riscv32imc-unknown-none-elf`.
 
-- **No heap, no `alloc`, no `unsafe`, no dependencies.** All memory is fixed at
-  compile time through const generics.
-- **Sans-IO and zero-copy.** You push bytes in. File contents come back as
-  slices of your own buffer, so the only thing the parser copies is
-  header lines.
-- **Panic-free by construction.** Library code denies `panic`, `unwrap`,
-  `expect`, indexing, unchecked arithmetic and `unreachable`, and has no
-  recursion.
-- **Tested hard.** It is checked against an independent reference parser,
-  every way of chunking the input, `multer`, captures from real clients,
-  fuzzing and Kani proofs. See [Testing](#testing).
-- Optional `embedded-io` / `embedded-io-async` adapters.
-- Builds for `thumbv7em-none-eabihf` and `riscv32imc-unknown-none-elf`.
+## Receiving an upload
 
-## Getting started
+Most embedded servers give you the request body as an `embedded_io::Read` or
+an `embedded_io_async::Read`. Enable the matching feature and
+`MultipartReader` does the buffering for you:
 
 ```toml
 [dependencies]
-nostd-multipart = "0.1"
+nostd-multipart = { version = "0.1.2", features = ["embedded-io"] }
 ```
 
-The parser gives you one event per call. Here is a complete receive loop
-that writes the part named `firmware` to flash:
+```rust
+use nostd_multipart::{MultipartReader, Parser};
+
+let parser: Parser<'_, 256, 8> = Parser::from_content_type(content_type)?;
+let mut reader = MultipartReader::<_, 1024, 256, 8>::new(socket, parser);
+let mut version = [0u8; 32];
+while let Some(part) = reader.next_part()? {
+    if part.name().is_some_and(|n| n == "version") {
+        // Small text field: copy it out. `None` means it did not fit.
+        let n = reader.read_body(&mut version)?.ok_or(TooLong)?;
+        log(&version[..n]);
+    } else if part.name().is_some_and(|n| n == "firmware") {
+        // File: stream it, zero-copy. Slices live in the 1 KiB buffer.
+        while let Some(chunk) = reader.next_chunk()? {
+            flash(chunk);
+        }
+    }
+    // Parts you don't read are skipped by the next `next_part()`.
+}
+```
+
+`next_part` returns a `PartInfo` with the part's `name()`, `filename()` and
+the raw `Content-Disposition`; the reader also implements `embedded_io::Read`
+for the current part's body, so `read_exact` works on a field. `next_event()`
+gives you the raw events (and the other headers) whenever you need them, and
+the two styles can be mixed.
+
+With `embedded-io-async` you get `MultipartReaderAsync`, which has the same
+methods, `.await`ed. There is a complete upload handler for each of these:
+
+| server                                          | example                         |
+|-------------------------------------------------|---------------------------------|
+| [picoserve](https://crates.io/crates/picoserve) | `examples/picoserve-upload`     |
+| [edge-http](https://crates.io/crates/edge-http) | `examples/edge-http-upload`     |
+| bare metal, blocking                            | `examples/thumbv7em-mock-flash` |
+
+The first two run on your PC: `cd` into the directory, `cargo run --release`
+and open the URL it prints.
+
+### Driving the parser yourself
+
+The readers are a thin layer over a sans-IO parser, which needs no feature
+flag and gives you one event per call. This loop writes the part named
+`firmware` to flash:
 
 ```rust
 use nostd_multipart::{content_disposition, Event, Parser};
@@ -84,45 +120,7 @@ Each part produces `PartStart`, any number of `Header { name, value }`,
 after the closing boundary. A `Data` event is never empty, and joining all
 `Data` slices of a part gives you exactly that part's body.
 
-### With `embedded-io`
-
-If your body comes from an `embedded_io::Read` (a socket, a request body),
-enable the `embedded-io` feature and let `MultipartReader` do the buffering.
-It adds a part-level API on top of the events:
-
-```rust
-use nostd_multipart::{MultipartReader, Parser};
-
-let parser: Parser<'_, 256, 8> = Parser::from_content_type(content_type)?;
-let mut reader = MultipartReader::<_, 1024, 256, 8>::new(socket, parser);
-let mut version = [0u8; 32];
-while let Some(part) = reader.next_part()? {
-    if part.name().is_some_and(|n| n == "version") {
-        // Small text field: copy it out. `None` means it did not fit.
-        let n = reader.read_body(&mut version)?.ok_or(TooLong)?;
-        log(&version[..n]);
-    } else if part.name().is_some_and(|n| n == "firmware") {
-        // File: stream it, zero-copy. Slices live in the 1 KiB buffer.
-        while let Some(chunk) = reader.next_chunk()? {
-            flash(chunk);
-        }
-    }
-    // Parts you don't read are skipped by the next `next_part()`.
-}
-```
-
-`next_part` returns a `PartInfo` with the part's `name()`, `filename()` and
-the raw `Content-Disposition`; the reader also implements `embedded_io::Read`
-for the current part's body, so `read_exact` works on a field. `next_event()`
-gives you the raw events (and the other headers) whenever you need them, and
-the two styles can be mixed. See `examples/thumbv7em-mock-flash`.
-
-`embedded-io-async` gives you `MultipartReaderAsync` with the same methods,
-`.await`ed. With [picoserve](https://crates.io/crates/picoserve), pass the
-request body reader to it; `examples/picoserve-upload` is a complete upload
-handler (`cd examples/picoserve-upload && cargo run --release`).
-
-### Trying it without a board
+To watch that loop work without a board:
 
 ```sh
 cargo run --release --features std --example form_server
@@ -133,7 +131,7 @@ every submission through the loop above (256-byte parser, 1 KiB buffer),
 printing each part's size and CRC-32. Upload something large to see that
 memory stays flat.
 
-### Sending a form
+## Sending a form
 
 ```rust
 use nostd_multipart::{Encoder, Part};
@@ -171,12 +169,12 @@ escape them (`"` → `%22`, CR → `%0D`, LF → `%0A`). The encoder also escape
 
 ## Feature flags
 
-| feature             | what it adds                                        |
-|---------------------|-----------------------------------------------------|
-| `embedded-io`       | blocking `MultipartReader` over an `embedded_io::Read` (`next_part` / `next_chunk` / `read_body`, implements `Read` for the part body); `Encoder::write_part_header_to` / `write_close_to` for an `embedded_io::Write` |
-| `embedded-io-async` | `MultipartReaderAsync` over an `embedded_io_async::Read`, same methods; `Encoder::write_part_header_to_async` / `write_close_to_async` |
+| feature             | what it adds                                                                                  |
+|---------------------|-----------------------------------------------------------------------------------------------|
+| `embedded-io`       | `MultipartReader` over an `embedded_io::Read`, and encoder methods that write into an `embedded_io::Write` |
+| `embedded-io-async` | `MultipartReaderAsync` and the `_async` encoder methods, the same for `embedded-io-async`     |
 
-None are enabled by default. (`std` exists only to build the host example;
+None are enabled by default. (`std` exists only to build the host examples;
 `Error` implements `core::error::Error` regardless.)
 
 ## How much memory?
@@ -210,27 +208,28 @@ In numbers: `examples/stream_upload.rs` streams a 50 MiB upload through a
 1 KiB buffer at about 300 MiB/s. The `thumbv7em-mock-flash` example, which
 uses the part-level API, builds to a 6.8 KiB Cortex-M4F binary.
 
-## What it guarantees
+## What you can rely on
 
-- **Correct framing** per RFC 2046 §5.1.1 and RFC 7578. That covers the
-  preamble and epilogue, up to 8 bytes of transport padding after a boundary,
-  and zero-part bodies. If the input ends before the closing boundary, you get
+- Framing follows RFC 2046 §5.1.1 and RFC 7578. That covers the preamble and
+  epilogue, up to 8 bytes of transport padding after a boundary, and bodies
+  with zero parts. If the input ends before the closing boundary, you get
   `Error::UnexpectedEof`.
-- **No false boundaries.** A boundary that is only a prefix of a longer token
-  never matches. A stray `\r\n--`, a partial delimiter, or a lone LF is
-  treated as ordinary data.
-- **Chunking doesn't matter.** You get the same events whether you feed the
-  body all at once or one byte at a time.
-- **It always makes progress.** If you pass at least `min_buffer()` bytes (or
-  set `eof`), each call consumes input, returns an event, or fails. Once the
-  parser has failed it keeps returning the same error, and once it has
-  finished it keeps returning `Finished`.
-- **Strict headers.** Names must be RFC 7230 tokens. UTF-8 values are
-  accepted, while obs-fold and bare LF are rejected. Headers are passed to you
-  in order without interpretation.
-- **`content_disposition` helper.** It parses RFC 2183 parameters and decodes
-  quoted-pairs and the browser `%22 %0D %0A` escapes without allocating.
-  `filename*` is returned raw.
+- A boundary that is only a prefix of a longer token never matches. A stray
+  `\r\n--`, a partial delimiter or a lone LF is ordinary data.
+- Chunking doesn't matter. You get the same events whether you feed the body
+  all at once or one byte at a time.
+- The parser always makes progress. If you pass at least `min_buffer()` bytes
+  (or set `eof`), each call consumes input, returns an event, or fails. After
+  an error it keeps returning that error, and once it has finished it keeps
+  returning `Finished`.
+- Header names must be RFC 7230 tokens. UTF-8 values are accepted, obs-fold
+  and bare LF are rejected. Headers are passed to you in order, without
+  interpretation.
+- `content_disposition` parses RFC 2183 parameters and decodes quoted-pairs
+  and the browser escapes `%22 %0D %0A` without allocating. `filename*` is
+  returned raw.
+- Library code is compiled with `panic`, `unwrap`, `expect`, indexing,
+  unchecked arithmetic and `unreachable` denied, and has no recursion.
 
 ## What it deliberately doesn't do
 
@@ -245,58 +244,18 @@ The full specification, including every edge case, is in [`DESIGN.md`](DESIGN.md
 ## Testing
 
 A parser that runs on a device you can't easily reflash shouldn't have
-surprises, so every check below is independent of the others:
-
-- **Reference oracle.** A separate whole-buffer parser written straight from
-  DESIGN.md shares no code with the real one (`tests/oracle.rs`).
-- **Exhaustive chunking.** Every possible split of 36 small bodies is tested,
-  and every other test body gets random and 1-byte splits
-  (`tests/exhaustive.rs`).
-- **Round-trip property tests.** Encoder output goes through the parser with
-  adversarial names and data (`tests/encoder.rs`).
-- **Differential testing** against [`multer`](https://crates.io/crates/multer)
-  (`tests/proptests.rs`).
-- **Real clients.** Captured bodies from a plain HTML form submitted by
-  Chrome and Firefox, from curl, Python `requests` and Node `FormData`, plus
-  the RFC examples (`tests/fixtures/`, `tests/vectors.rs`).
-- **Fuzzing.** There are 5 libFuzzer targets in `fuzz/` (parser under arbitrary
-  chunking, encoder round trip, header helpers, the reader adapter's events and
-  its part-level API). Before 0.1.0 each ran for 10 minutes (2–30 M executions)
-  and found nothing.
-- **100 % line coverage** of `src/`, enforced in CI. Every `Error` variant is
-  produced by at least one test.
-- **Kani model checking.** See the next section.
+surprises. So apart from the ordinary tests, it is compared against a second,
+independent parser written straight from DESIGN.md, on every possible way of
+splitting small inputs into chunks, and against
+[`multer`](https://crates.io/crates/multer). The fixtures are real request
+bodies captured from Chrome, Firefox, curl, Python `requests` and Node. On
+top of that there are five fuzz targets, [Kani](https://github.com/model-checking/kani)
+proofs that the parser cannot panic on short inputs, and a CI gate for 100 %
+line coverage of `src/`.
 
 `cargo test --all-features` runs everything except fuzzing, coverage and Kani.
-
-### Kani proofs
-
-[Kani](https://github.com/model-checking/kani) proves, for *every* possible
-input of a given length, that the parser never panics and that
-`consumed <= input.len()`. It also proves that `Data` is non-empty and lies
-within the consumed bytes, and that a call with `eof` always makes progress.
-CBMC can't handle symbolic input *lengths* on this code, so each harness fixes
-the length.
-
-The harnesses come in two sets:
-
-- **Default set (`cargo kani --all-features`).** It runs in CI on a
-  standard 16 GB GitHub runner. It covers inputs of 4 and 6 bytes in every
-  parser state, the header state with 4 bytes, `content_disposition` on 4
-  bytes, and `boundary_from_random`.
-- **Full set (`RUSTFLAGS="--cfg kani_full" cargo kani --all-features`).**
-  It needs a large machine and takes hours. For the 0.1.0 release it
-  additionally proved inputs of 8 bytes, any split of 4 bytes across two
-  `parse` calls, and the header state with 6 bytes. The remaining rungs (10
-  and 12 bytes, 8-byte headers, 6/8-byte `content_disposition`, the encoder)
-  are there for anyone with the hardware to finish them.
-
-### Fixtures
-
-To regenerate the real-client fixtures, run `tests/fixtures/capture/capture.sh`.
-It needs curl, python3 with `requests`, and node ≥ 18.
-`tests/fixtures/capture/browsers.sh` captures the HTML form
-(`form.html`) from headless Chrome and Firefox.
+[TESTING.md](TESTING.md) says where each of these lives and what exactly Kani
+proves.
 
 ## Minimum supported Rust version
 
