@@ -79,10 +79,11 @@ impl<const LINE: usize> PartInfo<LINE> {
         if self.len.is_some() {
             return;
         }
-        if let Some(dst) = self.disposition.get_mut(..value.len()) {
+        // A value longer than `LINE` is not stored, so `len` stays `None`.
+        self.len = self.disposition.get_mut(..value.len()).map(|dst| {
             dst.copy_from_slice(value);
-            self.len = Some(value.len());
-        }
+            value.len()
+        });
     }
 
     /// The raw `Content-Disposition` value, if the part had that header.
@@ -293,8 +294,8 @@ impl<'b, const BUF: usize, const LINE: usize, const MAX_HEADERS: usize>
     fn copy_out(&mut self, out: &mut [u8]) -> usize {
         let rest = self.chunk_rest();
         let n = rest.len().min(out.len());
-        if let (Some(dst), Some(src)) = (out.get_mut(..n), rest.get(..n)) {
-            dst.copy_from_slice(src);
+        for (dst, &src) in out.iter_mut().zip(rest) {
+            *dst = src;
         }
         self.chunk_pos = self.chunk_pos.saturating_add(n);
         n
