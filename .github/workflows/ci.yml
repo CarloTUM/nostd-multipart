@@ -104,6 +104,13 @@ jobs:
   coverage:
     name: Coverage gate (100 % lines in src/)
     runs-on: ubuntu-latest
+    # Keep incremental compilation on here (rust-toolchain turns it off unless it is
+    # set). With it off, rustc inlines small getters into every test binary;
+    # llvm-cov then warns "functions have mismatched data" and, depending on the
+    # order of the binaries, reports a copy that was never called. That made
+    # lines in src/disposition.rs show up as uncovered at random.
+    env:
+      CARGO_INCREMENTAL: 1
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
