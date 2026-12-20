@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.2 — 2026-12-20
 
 - Part-level API on `MultipartReader` / `MultipartReaderAsync`: `next_part()`
   returns a `PartInfo` with the part's `name()` / `filename()`, `next_chunk()`
@@ -17,6 +17,10 @@
 - Example `edge-http-upload`: the same upload handler on an `edge-http`
   server, reading the body from `Connection::split()`.
 - Test fixtures from native HTML form submissions in Chrome and Firefox.
+- README shortened, part-level API first; the testing details moved to
+  `TESTING.md`.
+- The coverage gate passes again on Rust 1.100 (two unreachable `if let`
+  branches in the adapters rewritten, no behaviour change).
 
 ## 0.1.1 — 2026-10-12
 
