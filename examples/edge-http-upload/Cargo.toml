@@ -1,0 +1,18 @@
+[package]
+name = "edge-http-upload"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+nostd-multipart = { path = "../..", features = ["embedded-io-async"] }
+edge-http = "0.9"
+edge-nal = "0.7"
+edge-nal-std = "0.7"
+embedded-io-async = "0.7"
+futures-lite = "2"
+# edge-nal uses embassy-time for its timeouts; on a host it needs the std time
+# driver (a board gets one from its HAL).
+embassy-time = { version = "0.5", features = ["std", "generic-queue-64"] }
+
+[workspace]

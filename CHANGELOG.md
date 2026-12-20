@@ -14,6 +14,8 @@
 - Example `form_server`: try the parser from a browser without hardware.
 - Example `picoserve-upload`: HTML form upload streamed into a flash sink
   through `MultipartReaderAsync` inside a picoserve handler.
+- Example `edge-http-upload`: the same upload handler on an `edge-http`
+  server, reading the body from `Connection::split()`.
 - Test fixtures from native HTML form submissions in Chrome and Firefox.
 
 ## 0.1.1 — 2026-10-12
